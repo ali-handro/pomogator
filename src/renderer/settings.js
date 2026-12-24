@@ -151,6 +151,11 @@ const SETUP_PROVIDERS = [
 
 let setupProvider = SETUP_PROVIDERS[0];
 let setupBusy = false;
+let setupModels = [];
+let setupModelsSeq = 0;
+let setupModelsTimer = null;
+let setupModelTouched = false;
+const setupModelsCache = new Map();
 
 function fillModelSelect(select, current, list) {
   if (!select) return;
@@ -640,17 +645,31 @@ function renderSetupProviders() {
 
 function setupModelValue() {
   const select = $('setupModel');
-  if (select && select.value === '__custom__') return $('setupModelInput').value.trim();
+  if (select && select.value === '__custom__') {
+    return ($('setupModelInput') ? $('setupModelInput').value : '').trim();
+  }
   return select ? select.value : '';
 }
 
-function setSetupModel(value) {
+function setupKeyValue() {
+  return ($('setupKey') ? $('setupKey').value : '').trim();
+}
+
+function setupAccountValue() {
+  return ($('setupAccount') ? $('setupAccount').value : '').trim();
+}
+
+function setupModelsAvailable() {
+  return setupModels.length ? setupModels : setupProvider.models || [];
+}
+
+function setSetupModel(value, options = {}) {
   const select = $('setupModel');
   const input = $('setupModelInput');
   if (!select || !input) return;
 
   select.innerHTML = '';
-  const values = setupProvider.models || [];
+  const values = setupModelsAvailable();
 
   for (const model of values) {
     const option = document.createElement('option');
@@ -669,11 +688,142 @@ function setSetupModel(value) {
   input.hidden = known;
   input.value = known ? '' : value || '';
   if (window.syncSelect) window.syncSelect(select);
-  if (!known) input.focus();
+  if (!known && options.focus) input.focus();
+}
+
+function setSetupModelsStatus(text, warn = false) {
+  const el = $('setupModelsStatus');
+  if (!el) return;
+
+  el.textContent = text || '';
+  el.classList.toggle('warn', !!warn);
+}
+
+function resetSetupModelsButton() {
+  const btn = $('setupModelsRefresh');
+  if (!btn) return;
+  btn.disabled = false;
+  btn.textContent = 'получить список';
+}
+
+function setupCacheKey() {
+  return [
+    setupProvider.id,
+    setupProvider.baseUrl,
+    setupAccountValue(),
+    setupKeyValue(),
+  ].join('\n');
+}
+
+function setupConnectionReady() {
+  if (setupProvider.key && !setupKeyValue()) {
+    return { ok: false, message: 'Вставьте API-ключ — список моделей загрузится автоматически.' };
+  }
+  if (setupProvider.account && !setupAccountValue()) {
+    return { ok: false, message: 'Укажите Account ID — список моделей загрузится автоматически.' };
+  }
+  return { ok: true };
+}
+
+function setupModelsErrorText(message) {
+  const text = String(message || '');
+  if (/HTTP\s+401|HTTP\s+403/i.test(text)) {
+    return `Ключ не подошёл или нет доступа к списку моделей (${text}).`;
+  }
+  if (/HTTP\s+404|HTTP\s+405/i.test(text)) {
+    return 'Провайдер не отдаёт список моделей — выберите готовую или впишите вручную.';
+  }
+  if (/abort|timeout|timed out|вовремя/i.test(text)) {
+    return 'Сервер не ответил вовремя — нажмите «получить список» ещё раз.';
+  }
+  return `Не удалось получить список моделей: ${text || 'пустой ответ'}.`;
+}
+
+function updateSetupModelAfterModels() {
+  const current = setupModelValue();
+  if (!setupModelTouched && setupModels.length && !setupModels.includes(current)) {
+    setSetupModel(setupModels[0]);
+    return;
+  }
+  setSetupModel(current);
+}
+
+async function refreshSetupModels({ force = false } = {}) {
+  if (!hasApi) return;
+
+  clearTimeout(setupModelsTimer);
+  const seq = ++setupModelsSeq;
+  const btn = $('setupModelsRefresh');
+  resetSetupModelsButton();
+
+  const readiness = setupConnectionReady();
+  if (!readiness.ok) {
+    setSetupModelsStatus(readiness.message);
+    return;
+  }
+
+  const cacheKey = setupCacheKey();
+  if (!force && setupModelsCache.has(cacheKey)) {
+    setupModels = setupModelsCache.get(cacheKey);
+    setSetupModelsStatus(`Доступно моделей: ${setupModels.length}`);
+    updateSetupModelAfterModels();
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'загружаю…';
+  }
+  setSetupModelsStatus('Загружаю список моделей…');
+
+  const account = setupAccountValue();
+  const config = {
+    providerId: setupProvider.id,
+    baseUrl: setupProvider.baseUrl.replace('{accountId}', account),
+    accountId: setupProvider.account ? account : '',
+    apiKey: setupKeyValue(),
+  };
+
+  try {
+    const result = await window.api.listModels('ai', config);
+    if (seq !== setupModelsSeq) return;
+
+    if (result && result.ok && Array.isArray(result.models) && result.models.length) {
+      setupModels = result.models;
+      setupModelsCache.set(cacheKey, setupModels);
+      setSetupModelsStatus(`Доступно моделей: ${setupModels.length}`);
+      updateSetupModelAfterModels();
+      return;
+    }
+
+    const message =
+      result && result.ok
+        ? 'сервер вернул пустой список'
+        : (result && result.error) || 'сервер не ответил';
+    setSetupModelsStatus(setupModelsErrorText(message), true);
+    if (!setupModels.length) updateSetupModelAfterModels();
+  } catch (err) {
+    if (seq !== setupModelsSeq) return;
+    setSetupModelsStatus(setupModelsErrorText(err.message), true);
+    if (!setupModels.length) updateSetupModelAfterModels();
+  } finally {
+    if (seq === setupModelsSeq) resetSetupModelsButton();
+  }
+}
+
+function scheduleSetupModels(delay = 550) {
+  clearTimeout(setupModelsTimer);
+  setupModelsSeq += 1;
+  resetSetupModelsButton();
+  setupModelsTimer = setTimeout(() => refreshSetupModels(), delay);
 }
 
 function applySetupProvider(preset) {
   setupProvider = preset;
+  setupModels = [];
+  setupModelTouched = false;
+  clearTimeout(setupModelsTimer);
+  setupModelsSeq += 1;
 
   renderSetupProviders();
 
@@ -708,6 +858,10 @@ function applySetupProvider(preset) {
   setSetupModel(model);
 
   if ($('setupHint')) $('setupHint').textContent = preset.note || '';
+  setSetupModelsStatus('');
+
+  // Сразу обновляем список: для Ollama без ключа, для остальных — если ключ уже есть.
+  refreshSetupModels();
 }
 
 function openSetup() {
@@ -1407,7 +1561,11 @@ function bind() {
     if (status) status.textContent = '';
 
     try {
-      const result = await window.api.listModels('ai');
+      const result = await window.api.listModels('ai', {
+        baseUrl: $('aiBaseUrl').value.trim(),
+        accountId: $('aiAccountId').value.trim(),
+        apiKey: $('aiKey').value.trim(),
+      });
 
       if (result && result.ok) {
         aiModelsCache = result.models || [];
@@ -1503,7 +1661,12 @@ function bind() {
     if (status) status.textContent = '';
 
     try {
-      const result = await window.api.listModels('stt');
+      const result = await window.api.listModels('stt', {
+        baseUrl: $('sttBaseUrl').value.trim(),
+        accountId: $('sttAccountId').value.trim(),
+        apiKey: $('sttKey').value.trim(),
+        format: $('sttFormat').value,
+      });
 
       if (result && result.ok) {
         sttModelsCache = result.models || [];
@@ -1723,10 +1886,41 @@ function bind() {
   const setupModel = $('setupModel');
   if (setupModel) {
     setupModel.addEventListener('change', () => {
+      setupModelTouched = true;
       const custom = setupModel.value === '__custom__';
       $('setupModelInput').hidden = !custom;
       if (window.syncSelect) window.syncSelect(setupModel);
       if (custom) $('setupModelInput').focus();
+    });
+  }
+
+  const setupModelInput = $('setupModelInput');
+  if (setupModelInput) {
+    setupModelInput.addEventListener('input', () => {
+      setupModelTouched = true;
+    });
+  }
+
+  const setupKey = $('setupKey');
+  if (setupKey) {
+    setupKey.addEventListener('input', () => {
+      setSetupModelsStatus('');
+      scheduleSetupModels();
+    });
+  }
+
+  const setupAccount = $('setupAccount');
+  if (setupAccount) {
+    setupAccount.addEventListener('input', () => {
+      setSetupModelsStatus('');
+      scheduleSetupModels();
+    });
+  }
+
+  const setupModelsRefresh = $('setupModelsRefresh');
+  if (setupModelsRefresh) {
+    setupModelsRefresh.addEventListener('click', () => {
+      refreshSetupModels({ force: true });
     });
   }
 

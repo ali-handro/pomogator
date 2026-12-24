@@ -76,7 +76,7 @@ contextBridge.exposeInMainWorld('api', {
   autoUpdateStatus: () => ipcRenderer.invoke('updates:auto-status'),
   onUpdateStatus: (cb) => subscribe('updates:status', cb),
   copyDiagnostics: () => ipcRenderer.invoke('diagnostics:copy'),
-  listModels: (kind) => ipcRenderer.invoke('models:list', kind),
+  listModels: (kind, options) => ipcRenderer.invoke('models:list', kind, options),
 
   /* системное */
   appInfo: () => ipcRenderer.invoke('app:info'),

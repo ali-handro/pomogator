@@ -216,6 +216,11 @@ async function streamChat({
   // остаются теми же — рассуждения нужно отключать так же.
   const effectiveProviderId =
     providerId === 'custom' && /opencode\.ai/i.test(resolvedBase) ? 'opencode' : providerId;
+  // Ошибки своего адреса OpenCode показываем с понятным названием сервиса.
+  const providerLabel =
+    effectiveProviderId !== providerId
+      ? providerConfig(effectiveProviderId).label
+      : provider.label;
 
   const headers = { 'Content-Type': 'application/json' };
   if (!provider.noKey && apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -259,13 +264,13 @@ async function streamChat({
     } catch {
       /* оставляем как есть */
     }
-    const error = new Error(`${provider.label}: HTTP ${res.status} — ${detail}`);
+    const error = new Error(`${providerLabel}: HTTP ${res.status} — ${detail}`);
     error.status = res.status;
     error.retryAfter = Number(res.headers.get('retry-after')) || 0;
     throw error;
   }
 
-  if (!res.body) throw new Error(`${provider.label}: пустой ответ`);
+  if (!res.body) throw new Error(`${providerLabel}: пустой ответ`);
 
   // Не все OpenAI-совместимые шлюзы отдают SSE — если пришёл обычный JSON,
   // просто отдаём текст целиком.
@@ -286,7 +291,7 @@ async function streamChat({
     const reasoning = message?.reasoning_content || message?.reasoning;
     if (reasoning) {
       throw new Error(
-        `${provider.label}: модель вернула только рассуждение без ответа. Выберите другую модель.`
+        `${providerLabel}: модель вернула только рассуждение без ответа. Выберите другую модель.`
       );
     }
     return;
@@ -345,7 +350,7 @@ async function streamChat({
 
   if (!contentSeen && reasoningSeen) {
     throw new Error(
-      `${provider.label}: модель израсходовала лимит на рассуждение и не дала ответ. Выберите другую модель.`
+      `${providerLabel}: модель израсходовала лимит на рассуждение и не дала ответ. Выберите другую модель.`
     );
   }
 }

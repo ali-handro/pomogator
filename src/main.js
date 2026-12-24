@@ -23,6 +23,7 @@ const path = require('path');
 const fs = require('fs');
 
 const { PROVIDERS, providerConfig, streamChat } = require('./providers');
+const { listProviderModels } = require('./models');
 const { transcribe } = require('./stt');
 const localStt = require('./localStt');
 const { startWheelHook, stopWheelHook } = require('./wheel-hook');
@@ -384,6 +385,17 @@ function normalizeAccountId(value) {
   const text = String(value || '').trim();
   const match = text.match(/[0-9a-f]{32}/i);
   return match ? match[0].toLowerCase() : text;
+}
+
+/** Провайдер по адресу — нужен для заголовков и специальных списков моделей. */
+function inferProviderId(baseUrl) {
+  const url = String(baseUrl || '');
+  if (/opencode\.ai/i.test(url)) return 'opencode';
+  if (/api\.cloudflare\.com/i.test(url)) return 'cloudflare';
+  if (/api\.groq\.com/i.test(url)) return 'groq';
+  if (/api\.deepseek\.com/i.test(url)) return 'deepseek';
+  if (/(^|\/\/)(127\.0\.0\.1|localhost):11434\b/i.test(url)) return 'ollama';
+  return 'custom';
 }
 
 /* ------------------------------------------------------------------ */
@@ -1620,20 +1632,33 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('models:list', async (_event, kind) => {
+  ipcMain.handle('models:list', async (_event, kindOrPayload, override) => {
+    const payload =
+      kindOrPayload && typeof kindOrPayload === 'object' ? kindOrPayload : {};
+    const kind =
+      payload.kind || (typeof kindOrPayload === 'string' ? kindOrPayload : 'ai');
+    const opts = { ...(override || {}), ...payload };
     const stt = kind === 'stt';
     const cfg = stt ? settings.stt || {} : settings.ai || {};
-    const baseUrl = String(cfg.baseUrl || '')
-      .replace('{accountId}', String(cfg.accountId || '').trim())
-      .replace(/\/+$/, '');
-    const apiKey = stt
-      ? (settings.keys && settings.keys.stt) || ''
-      : (settings.keys && settings.keys.ai) || '';
+    const pick = (key, fallback) =>
+      opts[key] !== undefined && opts[key] !== null ? opts[key] : fallback;
+
+    const baseUrl = String(pick('baseUrl', cfg.baseUrl || '')).trim();
+    const accountId = normalizeAccountId(pick('accountId', cfg.accountId || ''));
+    const format = String(pick('format', cfg.format || 'openai'));
+    const apiKey = String(
+      pick(
+        'apiKey',
+        stt
+          ? (settings.keys && settings.keys.stt) || ''
+          : (settings.keys && settings.keys.ai) || ''
+      ) || ''
+    ).trim();
 
     if (!baseUrl) return { ok: false, error: 'Не указан адрес API' };
 
     // Cloudflare Workers AI не отдаёт /models на этом адресе — готовый список.
-    if (stt && cfg.format === 'cloudflare') {
+    if (stt && format === 'cloudflare') {
       return {
         ok: true,
         models: [
@@ -1644,36 +1669,16 @@ function registerIpc() {
       };
     }
 
-    try {
-      const headers = {};
-      if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    let providerId = String(pick('providerId', inferProviderId(baseUrl)) || 'custom');
+    if (providerId === 'custom' && /opencode\.ai/i.test(baseUrl)) providerId = 'opencode';
 
-      const response = await net.fetch(`${baseUrl}/models`, {
-        headers,
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (!response.ok) return { ok: false, error: `HTTP ${response.status}` };
-
-      const data = await response.json().catch(() => ({}));
-      const list = Array.isArray(data.data)
-        ? data.data
-        : Array.isArray(data.models)
-          ? data.models
-          : [];
-
-      const models = [
-        ...new Set(
-          list
-            .map((item) => (typeof item === 'string' ? item : item.id || item.name))
-            .filter(Boolean)
-        ),
-      ].sort();
-
-      return { ok: true, models };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
+    return listProviderModels({
+      providerId,
+      baseUrl,
+      accountId,
+      apiKey,
+      fetchImpl: net.fetch,
+    });
   });
 
   ipcMain.handle('llm:ask', async (_event, payload) => {

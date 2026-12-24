@@ -537,9 +537,13 @@
         </label>
 
         <label class="field">
-          <span class="label">Модель</span>
+          <span class="label">
+            Модель
+            <button type="button" class="link" id="setupModelsRefresh">получить список</button>
+          </span>
           <select id="setupModel"></select>
-          <input type="text" id="setupModelInput" placeholder="имя модели" hidden />
+          <input type="text" id="setupModelInput" placeholder="имя модели" spellcheck="false" autocomplete="off" hidden />
+          <span class="hint" id="setupModelsStatus"></span>
         </label>
 
         <label class="check" id="setupSttRow">

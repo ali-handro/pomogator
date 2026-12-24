@@ -894,6 +894,16 @@ kbd {
   margin-top: 10px;
 }
 
+.setup-card .field .hint {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.4;
+}
+
+.setup-card .field .hint.warn {
+  color: #f0a35e;
+}
+
 .about-row {
   display: flex;
   align-items: center;
